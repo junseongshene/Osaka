@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f1f3f7">
+  <title>오사카 가족 여행 플래너</title>
+  <meta name="description" content="오사카 가족 여행 일정을 날짜별로 짜고 지도에서 확인하는 플래너">
+  <meta name="robots" content="noindex, nofollow">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="오사카 가족 여행 플래너">
+  <meta property="og:description" content="날짜별 일정, 근처 맛집, 주변 여행지를 지도에서 한 번에 보는 플래너">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="오사카 여행">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@500;800&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="bar">
+      <h1 class="brand">오사카 가족 여행</h1>
+      <p class="summary" id="summary" aria-live="polite"></p>
+      <button class="icon-btn" id="share" type="button" aria-label="일정 공유" title="일정 공유">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M5 12v7a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/></svg>
+      </button>
+    </header>
+
+    <main class="work">
+      <section class="panel" id="panel" aria-label="일정과 후보">
+        <div class="hotel" id="hotel"></div>
+
+        <div id="view-plan" class="plan">
+          <div class="tabs" id="tabs" role="group" aria-label="일차 선택"></div>
+
+          <div class="day-head">
+            <h2 id="day-title"></h2>
+            <label class="date">
+              <span>날짜</span>
+              <input type="date" id="day-date">
+            </label>
+          </div>
+
+          <div class="search">
+            <label for="q">장소 추가</label>
+            <input id="q" type="text" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="suggest" aria-autocomplete="list" enterkeyhint="search">
+            <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+            <p class="hint" id="hint"></p>
+          </div>
+
+          <ol class="stops" id="stops"></ol>
+          <p class="empty" id="empty" hidden>아직 장소가 없어요. 위에서 검색하거나 아래 탭에서 맛집과 여행지를 골라 추가해 보세요.</p>
+
+          <div class="plan-foot">
+            <button class="btn btn-quiet" id="del-day" type="button">이 일차 삭제</button>
+            <button class="btn btn-quiet btn-danger" id="reset" type="button">전체 지우기</button>
+          </div>
+        </div>
+
+        <div id="view-food" class="food" hidden>
+          <div class="filters">
+            <input id="food-q" type="search" placeholder="맛집 이름이나 장르 검색" aria-label="맛집 검색" enterkeyhint="search" autocomplete="off">
+          </div>
+          <div class="filter-row">
+            <p class="food-status" id="food-status" aria-live="polite"></p>
+            <button class="btn btn-quiet" id="food-toggle" type="button">전체 펼치기</button>
+          </div>
+          <div id="food-list"></div>
+          <p class="food-note">숙소에서 도보 20분 이내 타베로그 목록이에요. 점수는 2026-12-03 기준이고 도보 시간은 직선 거리로 추정했어요.</p>
+        </div>
+
+        <div id="view-spot" class="food" hidden>
+          <div class="filters">
+            <input id="spot-q" type="search" placeholder="여행지 이름 검색" aria-label="여행지 검색" enterkeyhint="search" autocomplete="off">
+          </div>
+          <div class="chips" id="spot-chips" role="group" aria-label="지역 필터"></div>
+          <div class="filter-row">
+            <p class="food-status" id="spot-status" aria-live="polite"></p>
+            <button class="btn btn-quiet" id="spot-fit" type="button">지도에 전체 보기</button>
+            <button class="btn btn-quiet" id="spot-toggle" type="button">전체 펼치기</button>
+          </div>
+          <div id="spot-list"></div>
+          <p class="food-note">소요 시간은 도보와 전철을 합친 추정치예요. 가기 전에 구글 지도로 한 번 더 확인하세요. 연말연시 휴무는 2026~27 기준입니다.</p>
+        </div>
+      </section>
+
+      <section class="mapwrap" aria-label="지도">
+        <div id="map"></div>
+        <details class="legend" id="legend" hidden>
+          <summary>핀 색상</summary>
+          <ul id="legend-list"></ul>
+        </details>
+        <div class="pincard" id="pincard" role="dialog" aria-label="장소 정보" hidden></div>
+        <div class="plate" id="plate" hidden>
+          <h2 id="plate-title"></h2>
+          <p id="plate-text"></p>
+          <code>config.js</code>
+        </div>
+      </section>
+    </main>
+
+    <nav class="dock modes" id="modes" aria-label="보기 선택">
+      <button class="dock-item" type="button" id="mode-plan" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
+        <span>일정</span>
+      </button>
+      <button class="dock-item" type="button" id="mode-food" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v8M4 3v5a3 3 0 0 0 6 0V3M7 11v10M17 21V3c-2.5 1.5-3 5-3 8h3"/></svg>
+        <span>근처 맛집</span>
+      </button>
+      <button class="dock-item" type="button" id="mode-spot" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.5C5 14.800 12 21 12 21zM12 12a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z"/></svg>
+        <span>주변 여행지</span>
+      </button>
+    </nav>
+  </div>
+  <dialog class="sheet" id="sharebox" aria-label="일정 공유"><div id="sharebox-body"></div></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="vendor/markerclusterer-2.5.3.min.js"></script>
+  <script src="restaurants.js"></script>
+  <script src="places.js"></script>
+  <script src="places-kn.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
