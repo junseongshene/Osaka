@@ -10,4 +10,4 @@ window.GOOGLE_MAPS_MAP_ID = "";
 
 // 함께 편집(실시간 공유)용 Firebase Realtime Database 주소. 비워 두면 "일정 사본 링크"만 쓸 수 있어요.
 // 예: "https://내프로젝트-default-rtdb.asia-southeast1.firebasedatabase.app"  (설정 방법은 README 참고)
-window.FIREBASE_DB_URL = "";
+window.FIREBASE_DB_URL = "https://osaka-39327-default-rtdb.asia-southeast1.firebasedatabase.app";
