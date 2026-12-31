@@ -857,25 +857,37 @@
     }
     return out.length ? out : [h('p', { class: 'stop-addr' }, '이 날 조건에 맞는 곳이 없어요.')];
   }
+  /* A plain disclosure: a button that toggles the panel directly beneath it. The button never moves when it opens. */
+  function dropdown(label, fill) {
+    const panel = h('div', { class: 'drop-panel', hidden: true });
+    const btn = h('button', { class: 'drop-btn', type: 'button', 'aria-expanded': 'false' }, h('span', {}, label), h('span', { class: 'drop-caret', 'aria-hidden': 'true' }));
+    let filled = false;
+    btn.addEventListener('click', async () => {
+      const open = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+      if (open && !filled) {
+        filled = true;
+        panel.replaceChildren(h('p', { class: 'stop-addr' }, '불러오는 중…'));
+        panel.replaceChildren(...(await fill()));
+      }
+    });
+    return h('div', { class: 'drop' }, btn, panel);
+  }
+
   /* transport candidates: Waug products and public transit side by side */
   function moveBox(opts) {
-    const rows = opts.map((o) => h('div', { class: `eat-row${o.rec ? ' is-rec' : ''}` },
+    return dropdown(`이동 후보 ${opts.length}가지 비교`, async () => opts.map((o) => h('div', { class: `eat-row${o.rec ? ' is-rec' : ''}` },
       h('div', { class: 'eat-top' }, h('strong', {}, o.mode), o.rec ? h('span', { class: 'rec' }, '추천') : null),
       h('p', { class: 'stop-addr' }, `${o.time} · ${o.cost}`),
       o.note ? h('p', { class: 'stop-addr' }, o.note) : null,
-      ...(o.deal ? [h('div', { class: 'g-acts' }, ...dealChips(o.deal))] : [])));
-    return h('details', { class: 'g-eat' }, h('summary', {}, `이동 후보 ${opts.length}가지 비교`), h('div', { class: 'eat-body' }, ...rows));
+      ...(o.deal ? [h('div', { class: 'g-acts' }, ...dealChips(o.deal))] : []))));
   }
   function eatBox(eat, d) {
-    const body = h('div', { class: 'eat-body' });
-    const el = h('details', { class: 'g-eat' }, h('summary', {}, eat.title), body);
-    el.addEventListener('toggle', async () => {
-      if (!el.open || body.firstChild) return;
-      body.replaceChildren(h('p', { class: 'stop-addr' }, '불러오는 중…'));
+    return dropdown(eat.title, async () => {
       if (eat.cats) await ensureFood();
-      body.replaceChildren(...buildEat(eat, d));
+      return buildEat(eat, d);
     });
-    return el;
   }
 
   function renderGuide() {
