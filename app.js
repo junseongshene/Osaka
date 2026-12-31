@@ -857,6 +857,15 @@
     }
     return out.length ? out : [h('p', { class: 'stop-addr' }, '이 날 조건에 맞는 곳이 없어요.')];
   }
+  /* transport candidates: Waug products and public transit side by side */
+  function moveBox(opts) {
+    const rows = opts.map((o) => h('div', { class: `eat-row${o.rec ? ' is-rec' : ''}` },
+      h('div', { class: 'eat-top' }, h('strong', {}, o.mode), o.rec ? h('span', { class: 'rec' }, '추천') : null),
+      h('p', { class: 'stop-addr' }, `${o.time} · ${o.cost}`),
+      o.note ? h('p', { class: 'stop-addr' }, o.note) : null,
+      ...(o.deal ? [h('div', { class: 'g-acts' }, ...dealChips(o.deal))] : [])));
+    return h('details', { class: 'g-eat' }, h('summary', {}, `이동 후보 ${opts.length}가지 비교`), h('div', { class: 'eat-body' }, ...rows));
+  }
   function eatBox(eat, d) {
     const body = h('div', { class: 'eat-body' });
     const el = h('details', { class: 'g-eat' }, h('summary', {}, eat.title), body);
@@ -905,6 +914,7 @@
               num ? h('span', { class: 'plate-no', 'aria-hidden': 'true' }, String(num)) : null,
               it.pin ? h('button', { class: 'stop-name', type: 'button', title: '지도에서 보기', onclick: () => guideFocus(it) }, it.name) : h('span', { class: 'stop-name', style: 'cursor:default' }, it.name)),
             it.note ? h('p', { class: 'stop-addr' }, it.note) : null,
+            it.opts ? moveBox(it.opts) : null,
             it.eat ? eatBox(it.eat, d) : null,
             h('div', { class: 'g-acts' },
               ...dealChips(it.deal),
