@@ -18,6 +18,8 @@
   <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
   <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="preconnect" href="https://maps.googleapis.com">
+  <link rel="preconnect" href="https://maps.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@500;800&family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
@@ -37,7 +39,12 @@
       <section class="panel" id="panel" aria-label="일정과 후보">
         <div class="hotel" id="hotel"></div>
 
-        <div id="view-plan" class="plan">
+        <div id="view-guide" class="guide" hidden>
+          <div class="tabs" id="g-tabs" role="group" aria-label="초안 일차 선택"></div>
+          <div id="g-body"></div>
+        </div>
+
+        <div id="view-plan" class="plan" hidden>
           <div class="tabs" id="tabs" role="group" aria-label="일차 선택"></div>
 
           <div class="day-head">
@@ -73,7 +80,7 @@
             <button class="btn btn-quiet" id="food-toggle" type="button">전체 펼치기</button>
           </div>
           <div id="food-list"></div>
-          <p class="food-note">숙소에서 도보 20분 이내 타베로그 목록이에요. 점수는 2026-12-03 기준이고 도보 시간은 직선 거리로 추정했어요.</p>
+          <p class="food-note">숙소에서 도보 10분 이내는 모두, 그 밖은 타베로그 3.2 이상인 일식·카페만 남겼어요. 점수는 2026-12-03 기준이고 도보 시간은 직선 거리로 추정했어요.</p>
         </div>
 
         <div id="view-spot" class="food" hidden>
@@ -107,7 +114,11 @@
     </main>
 
     <nav class="dock modes" id="modes" aria-label="보기 선택">
-      <button class="dock-item" type="button" id="mode-plan" aria-pressed="true">
+      <button class="dock-item" type="button" id="mode-guide" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v14H4zM4 11h16M8 3v5M16 3v5"/></svg>
+        <span>여행 초안</span>
+      </button>
+      <button class="dock-item" type="button" id="mode-plan" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h3"/></svg>
         <span>일정</span>
       </button>
@@ -125,10 +136,9 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="config.js"></script>
-  <script src="vendor/markerclusterer-2.5.3.min.js"></script>
-  <script src="restaurants.js"></script>
   <script src="places.js"></script>
   <script src="places-kn.js"></script>
+  <script src="trip.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

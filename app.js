@@ -197,7 +197,7 @@
   });
 
   /* ---------- Google Maps ---------- */
-  const gm = { ready: false, map: null, markers: [], line: null, lib: {}, token: null };
+  const gm = { ready: false, map: null, line: null, lib: {}, token: null };
 
   function showPlate(kind) {
     const copy = {
@@ -242,20 +242,22 @@
     window.gm_authFailure = () => showPlate('authfail');
     try {
       await loadScript(`https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&language=ko&region=JP`);
-      const [maps, marker, places] = await Promise.all([
-        google.maps.importLibrary('maps'),
-        google.maps.importLibrary('marker'),
-        google.maps.importLibrary('places'),
-      ]);
-      gm.lib = { ...maps, ...marker, ...places };
+      const maps = await google.maps.importLibrary('maps');
+      gm.lib = { ...maps };
+      // No mapId on purpose: that keeps the lighter raster renderer (no WebGL) and lets one canvas draw every pin.
       gm.map = new maps.Map($('#map'), {
         center: OSAKA, zoom: 11,
-        mapId: (window.GOOGLE_MAPS_MAP_ID || '').trim() || 'DEMO_MAP_ID',
-        mapTypeControl: false, streetViewControl: false, fullscreenControl: false, cameraControl: false,
-        gestureHandling: 'greedy', zoomControl: matchMedia('(min-width: 60rem)').matches, clickableIcons: false,
+        disableDefaultUI: true, clickableIcons: false, keyboardShortcuts: false,
+        gestureHandling: 'greedy', zoomControl: matchMedia('(min-width: 60rem)').matches,
+        styles: [
+          { featureType: 'poi.business', stylers: [{ visibility: 'off' }] },
+          { featureType: 'poi.medical', stylers: [{ visibility: 'off' }] },
+          { featureType: 'transit.station.bus', stylers: [{ visibility: 'off' }] },
+          { featureType: 'road', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+        ],
       });
-      gm.map.addListener('click', closeCard);
-      gm.token = new places.AutocompleteSessionToken();
+      gm.map.addListener('click', (e) => { if (!layer.tap(e.latLng)) closeCard(); });
+      layer.attach();
       gm.ready = true;
       updateHint();
       renderMap(true);
@@ -267,8 +269,126 @@
     }
   }
 
+  /* Places is only needed once someone types in the search box, so it loads on first focus. */
+  let placesReady = null;
+  function ensurePlaces() {
+    if (!gm.ready) return Promise.resolve(false);
+    placesReady = placesReady || google.maps.importLibrary('places').then((pl) => {
+      Object.assign(gm.lib, pl);
+      gm.token = new pl.AutocompleteSessionToken();
+      return true;
+    }).catch((e) => { console.error(e); placesReady = null; return false; });
+    return placesReady;
+  }
+
+  /* ---------- pin layer: every pin is drawn on one canvas (hundreds of DOM markers made phones crawl) ---------- */
+  const layer = {
+    items: [], hits: [], canvas: null, ctx: null, raf: 0, sel: null, w: 0, h: 0, dpr: 1,
+    wx: (lng) => (lng + 180) / 360,
+    wy: (lat) => { const s = Math.sin((lat * Math.PI) / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); },
+    attach() {
+      const wrap = $('#map').parentElement;
+      this.canvas = h('canvas', { class: 'pins', 'aria-hidden': 'true' });
+      this.ctx = this.canvas.getContext('2d');
+      wrap.insertBefore(this.canvas, $('#map').nextSibling);
+      new ResizeObserver(() => this.size()).observe(wrap);
+      gm.map.addListener('bounds_changed', () => this.paint());
+      this.size();
+    },
+    size() {
+      const wrap = this.canvas.parentElement;
+      this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.w = wrap.clientWidth; this.h = wrap.clientHeight;
+      this.canvas.width = Math.round(this.w * this.dpr);
+      this.canvas.height = Math.round(this.h * this.dpr);
+      this.paint();
+    },
+    set(items) { this.items = items; this.sel = null; for (const it of items) { it.x0 = this.wx(it.lng); it.y0 = this.wy(it.lat); } this.paint(); },
+    // screen position of a world coordinate, relative to the current map view
+    view() {
+      const c = gm.map.getCenter();
+      const z = gm.map.getZoom();
+      const k = 256 * 2 ** z;
+      return { z, k, cx: this.wx(c.lng()), cy: this.wy(c.lat()) };
+    },
+    paint() {
+      if (this.raf || !this.canvas) return;
+      this.raf = requestAnimationFrame(() => { this.raf = 0; this.draw(); });
+    },
+    draw() {
+      const ctx = this.ctx;
+      if (!ctx || !gm.map || !gm.map.getCenter()) return;
+      const { z, k, cx, cy } = this.view();
+      const { w, h, dpr } = this;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const pad = 30;
+      const vis = [];
+      for (const it of this.items) {
+        const x = (it.x0 - cx) * k + w / 2;
+        const y = (it.y0 - cy) * k + h / 2;
+        if (x < -pad || y < -pad || x > w + pad || y > h + pad) continue;
+        vis.push({ it, x, y });
+      }
+      // nearby pins fold into one numbered bubble until you zoom in
+      const out = [];
+      const grid = new Map();
+      for (const v of vis) {
+        if (v.it.solo || z >= 16) { out.push({ x: v.x, y: v.y, list: [v.it] }); continue; }
+        const key = `${Math.floor(v.x / 54)},${Math.floor(v.y / 54)}`;
+        const g = grid.get(key);
+        if (g) { g.list.push(v.it); g.sx += v.x; g.sy += v.y; } else grid.set(key, { list: [v.it], sx: v.x, sy: v.y });
+      }
+      for (const g of grid.values()) out.push({ x: g.sx / g.list.length, y: g.sy / g.list.length, list: g.list });
+      out.sort((a, b) => (a.list[0].z || 0) - (b.list[0].z || 0));
+      const ink = cssVar('--color-ink') || '#1a1a1a';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      this.hits = [];
+      for (const o of out) {
+        const many = o.list.length > 1;
+        const it = o.list[0];
+        const r = many ? 16 : it.r || 13;
+        if (!many && this.sel === it) {
+          ctx.beginPath(); ctx.arc(o.x, o.y, r + 6, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fill();
+        }
+        ctx.beginPath(); ctx.arc(o.x, o.y, r, 0, 6.2832);
+        ctx.fillStyle = many ? ink : it.bg; ctx.fill();
+        ctx.lineWidth = 2; ctx.strokeStyle = '#fff'; ctx.stroke();
+        ctx.fillStyle = many ? '#fff' : it.fg;
+        ctx.font = `700 ${many ? 12 : 11}px system-ui, -apple-system, sans-serif`;
+        ctx.fillText(many ? String(o.list.length) : it.label, o.x, o.y + 0.5);
+        this.hits.push({ x: o.x, y: o.y, r, list: o.list });
+      }
+    },
+    // map tap: nearest pin within a finger-sized radius
+    tap(latLng) {
+      const { k, cx, cy } = this.view();
+      const x = (this.wx(latLng.lng()) - cx) * k + this.w / 2;
+      const y = (this.wy(latLng.lat()) - cy) * k + this.h / 2;
+      let best = null; let bd = Infinity;
+      for (const t of this.hits) {
+        const d = Math.hypot(t.x - x, t.y - y);
+        if (d <= Math.max(t.r + 10, 22) && d < bd) { best = t; bd = d; }
+      }
+      if (!best) return false;
+      if (best.list.length > 1) {
+        const b = new google.maps.LatLngBounds();
+        best.list.forEach((it) => b.extend({ lat: it.lat, lng: it.lng }));
+        const z0 = gm.map.getZoom();
+        gm.map.fitBounds(b, 70);
+        google.maps.event.addListenerOnce(gm.map, 'idle', () => { if (gm.map.getZoom() <= z0) gm.map.setZoom(z0 + 2); });
+        return true;
+      }
+      this.sel = best.list[0];
+      best.list[0].onTap();
+      this.paint();
+      return true;
+    },
+    select(id) { this.sel = this.items.find((it) => it.id === id) || null; this.paint(); },
+  };
+
   /* ---------- pin card: tapping a pin opens details at the bottom of the map ---------- */
-  function closeCard() { $('#pincard').hidden = true; }
+  function closeCard() { $('#pincard').hidden = true; if (layer.sel) { layer.sel = null; layer.paint(); } }
   function openInfo(marker, { title, sub, lines = [], links = [], action }) {
     const card = $('#pincard');
     card.replaceChildren(
@@ -287,52 +407,35 @@
   function renderMap(fit) {
     if (!gm.ready) return;
     closeCard();
-    gm.cluster?.clearMarkers();
-    gm.cluster = null;
-    gm.markers.forEach((m) => { m.map = null; });
-    gm.markers = [];
     gm.line?.setMap(null);
     gm.line = null;
 
-    const { AdvancedMarkerElement, PinElement, Polyline } = gm.lib;
     const accent = cssVar('--color-accent');
-    const hotelPin = new PinElement({
-      glyphText: '숙',
-      background: cssVar('--color-ink'),
-      borderColor: cssVar('--color-ink'),
-      glyphColor: cssVar('--color-accent-2'),
-      scale: 1.2,
-    });
-    const hotelMarker = new AdvancedMarkerElement({
-      map: gm.map, position: { lat: HOTEL.lat, lng: HOTEL.lng }, title: HOTEL.name, content: hotelPin.element, zIndex: 1,
-    });
-    hotelMarker.addListener('click', () => openInfo(hotelMarker, { title: HOTEL.name, sub: '숙소', lines: [HOTEL.address] }));
-    gm.markers.push(hotelMarker);
+    const items = [{
+      id: 'hotel', lat: HOTEL.lat, lng: HOTEL.lng, label: '숙', bg: cssVar('--color-ink'), fg: cssVar('--color-accent-2'), r: 15, z: 9, solo: true,
+      onTap: () => openInfo(null, { title: HOTEL.name, sub: '숙소', lines: [HOTEL.address] }),
+    }];
 
-    if (mode === 'food') { drawFoodMarkers(); return; }
-    if (mode === 'spot') { drawSpotMarkers(); return; }
+    if (mode === 'food') { drawFoodMarkers(items); return; }
+    if (mode === 'spot') { drawSpotMarkers(items); return; }
+    if (mode === 'guide') { drawGuideMarkers(items, fit); return; }
 
     const pts = [];
     day().places.forEach((p, i) => {
       if (p.lat == null || p.lng == null) return;
-      const pos = { lat: p.lat, lng: p.lng };
-      pts.push(pos);
-      const pin = new PinElement({
-        glyphText: String(i + 1),
-        background: accent,
-        borderColor: cssVar('--color-ink'),
-        glyphColor: cssVar('--color-accent-ink'),
+      pts.push({ lat: p.lat, lng: p.lng });
+      items.push({
+        id: p.id, lat: p.lat, lng: p.lng, label: String(i + 1), bg: accent, fg: cssVar('--color-accent-ink'), r: 14, z: 5, solo: true,
+        onTap: () => {
+          highlight(p.id);
+          openInfo(null, { title: `${i + 1}. ${p.name}`, sub: `${state.active + 1}일차`, lines: [p.address, p.note],
+            links: [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}` }] });
+        },
       });
-      const m = new AdvancedMarkerElement({ map: gm.map, position: pos, title: p.name, content: pin.element });
-      m.addListener('click', () => {
-        highlight(p.id);
-        openInfo(m, { title: `${i + 1}. ${p.name}`, sub: `${state.active + 1}일차`, lines: [p.address, p.note],
-          links: [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}` }] });
-      });
-      gm.markers.push(m);
     });
+    layer.set(items);
     if (pts.length > 1) {
-      gm.line = new Polyline({ map: gm.map, path: pts, strokeColor: accent, strokeOpacity: 0.85, strokeWeight: 3 });
+      gm.line = new gm.lib.Polyline({ map: gm.map, path: pts, strokeColor: accent, strokeOpacity: 0.85, strokeWeight: 3, clickable: false });
     }
     if (!fit) return;
     if (pts.length === 0) { gm.map.setCenter({ lat: HOTEL.lat, lng: HOTEL.lng }); gm.map.setZoom(14); }
@@ -345,6 +448,7 @@
 
   function focusPlace(p) {
     highlight(p.id);
+    layer.select(p.id);
     if (!gm.ready || p.lat == null) return;
     gm.map.panTo({ lat: p.lat, lng: p.lng });
     if (gm.map.getZoom() < 15) gm.map.setZoom(15);
@@ -387,6 +491,7 @@
     if (!gm.ready || !text) { closeList(); return; }
     const mine = ++reqId;
     try {
+      if (!(await ensurePlaces())) throw new Error('places');
       const { suggestions } = await gm.lib.AutocompleteSuggestion.fetchAutocompleteSuggestions({
         input: text,
         sessionToken: gm.token,
@@ -444,7 +549,19 @@
   });
 
   /* ---------- restaurants near the hotel (data: restaurants.js) ---------- */
-  const FOOD = window.RESTAURANTS || [];
+  /* the 260 KB restaurant list is fetched after first paint (or when the tab opens), not before it */
+  let FOOD = window.RESTAURANTS || [];
+  let foodLoading = null;
+  function ensureFood() {
+    if (FOOD.length) return Promise.resolve();
+    foodLoading = foodLoading || new Promise((resolve) => {
+      const el = h('script', { src: 'restaurants.js' });
+      el.onload = () => { FOOD = window.RESTAURANTS || []; resolve(); };
+      el.onerror = () => { foodLoading = null; resolve(); };
+      document.head.append(el);
+    });
+    return foodLoading;
+  }
   const STATION_JA = { '쓰루하시역': '鶴橋駅', '다마쓰쿠리역': '玉造駅', '오사카우에혼마치역': '大阪上本町駅', '다니마치큐역': '谷町九丁目駅' };
   let mode = 'plan';
 
@@ -458,21 +575,37 @@
 
   function setMode(m) {
     mode = m;
-    $('#mode-plan').setAttribute('aria-pressed', String(m === 'plan'));
-    $('#mode-food').setAttribute('aria-pressed', String(m === 'food'));
-    $('#view-plan').hidden = m !== 'plan';
-    $('#view-food').hidden = m !== 'food';
-    $('#mode-spot').setAttribute('aria-pressed', String(m === 'spot'));
-    $('#view-spot').hidden = m !== 'spot';
+    for (const k of ['guide', 'plan', 'food', 'spot']) {
+      $(`#mode-${k}`).setAttribute('aria-pressed', String(m === k));
+      $(`#view-${k}`).hidden = m !== k;
+    }
     $('#panel').scrollTop = 0;
     $('#hotel').hidden = m !== 'plan';
-    if (m === 'food') renderFood();
     $('#legend').hidden = m !== 'spot';
+    if (m === 'guide') renderGuide();
+    if (m === 'food') {
+      renderFood();
+      if (!FOOD.length) {
+        $('#food-status').textContent = '맛집 목록을 불러오는 중…';
+        ensureFood().then(() => { if (mode === 'food') { renderFood(); renderMap(true); } });
+      }
+    }
     if (m === 'spot') renderSpots();
     renderMap(true);
   }
+  $('#mode-guide').addEventListener('click', () => setMode('guide'));
   $('#mode-plan').addEventListener('click', () => setMode('plan'));
   $('#mode-food').addEventListener('click', () => setMode('food'));
+
+  /* a group's rows are built the first time it opens, so 600 closed rows never touch the DOM */
+  function lazyGroup(key, open, head, build) {
+    const body = h('div', { class: 'stops' });
+    const el = h('details', { class: 'genre', 'data-genre': key, open }, h('summary', {}, ...head), body);
+    const fill = () => { if (!body.firstChild) body.append(...build()); };
+    if (open) fill();
+    el.addEventListener('toggle', () => { if (el.open) fill(); });
+    return el;
+  }
 
   function foodItem(r) {
     const prices = [r.dinner && `저녁 ${r.dinner.replace(/JPY /g, '¥')}`, r.lunch && `점심 ${r.lunch.replace(/JPY /g, '¥')}`]
@@ -509,9 +642,9 @@
     const order = [...groups.entries()].sort((a, b) => b[1][0].rating - a[1][0].rating);
     $('#food-status').textContent = `${list.length}곳`;
     $('#food-list').replaceChildren(...order.map(([genre, items]) =>
-      h('details', { class: 'genre', 'data-genre': genre, open: !!foodQ || wasOpen.has(genre) },
-        h('summary', {}, h('span', { class: 'genre-name' }, genre), h('span', { class: 'genre-meta' }, `${items.length}곳 · 최고 ${items[0].rating.toFixed(2)}`)),
-        h('div', { class: 'stops' }, items.map(foodItem)))));
+      lazyGroup(genre, !!foodQ || wasOpen.has(genre),
+        [h('span', { class: 'genre-name' }, genre), h('span', { class: 'genre-meta' }, `${items.length}곳 · 최고 ${items[0].rating.toFixed(2)}`)],
+        () => items.map(foodItem))));
   }
 
   $('#food-toggle').addEventListener('click', () => {
@@ -530,33 +663,29 @@
   }
 
   function highlightFood(id) {
+    layer.select(id);
     document.querySelectorAll('.food-item').forEach((el) => el.classList.toggle('is-on', el.dataset.id === id));
     $(`.food-item[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
   }
 
-  function drawFoodMarkers() {
-    const { AdvancedMarkerElement, PinElement } = gm.lib;
+  function drawFoodMarkers(items) {
     const b = new google.maps.LatLngBounds({ lat: HOTEL.lat, lng: HOTEL.lng });
-    const list = [];
+    const bg = cssVar('--color-accent-2');
+    const fg = cssVar('--color-ink');
     FOOD.filter((r) => r.exact && foodMatch(r)).forEach((r) => {
-      const pin = new PinElement({
-        glyphText: r.rating.toFixed(1),
-        background: cssVar('--color-accent-2'),
-        borderColor: cssVar('--color-ink'),
-        glyphColor: cssVar('--color-ink'),
+      items.push({
+        id: r.id, lat: r.lat, lng: r.lng, label: r.rating.toFixed(1), bg, fg, r: 14, z: 1,
+        onTap: () => {
+          highlightFood(r.id);
+          openInfo(null, { title: r.name, sub: `타베로그 ${r.rating.toFixed(2)} · ${r.genre}`,
+            lines: [r.genres.join(', '), `${r.station} ${r.stationM}m, ${walkText(r)}`, r.award ? '백명점 선정' : null],
+            links: [{ label: '타베로그', href: r.url }, { label: '구글 지도', href: foodGoogleUrl(r) }],
+            action: { label: '일정에 추가', run: () => addFood(r) } });
+        },
       });
-      const m = new AdvancedMarkerElement({ position: { lat: r.lat, lng: r.lng }, title: r.name, content: pin.element });
-      m.addListener('click', () => {
-        highlightFood(r.id);
-        openInfo(m, { title: r.name, sub: `타베로그 ${r.rating.toFixed(2)} · ${r.genre}`,
-          lines: [r.genres.join(', '), `${r.station} ${r.stationM}m, ${walkText(r)}`, r.award ? '백명점 선정' : null],
-          links: [{ label: '타베로그', href: r.url }, { label: '구글 지도', href: foodGoogleUrl(r) }],
-          action: { label: '일정에 추가', run: () => addFood(r) } });
-      });
-      list.push(m);
       b.extend({ lat: r.lat, lng: r.lng });
     });
-    clusterMarkers(list, 45);
+    layer.set(items);
     gm.map.fitBounds(b, 56);
   }
 
@@ -619,9 +748,9 @@
     }));
     $('#legend-list').replaceChildren(...order.map(([cat]) => h('li', {}, h('span', { class: 'swatch', style: `background:${spotColor(cat)}`, 'aria-hidden': 'true' }), catLabel(cat))));
     $('#spot-list').replaceChildren(...(order.length ? order.map(([cat, items]) =>
-      h('details', { class: 'genre', 'data-genre': cat, open: spotFiltered() || wasOpen.has(cat) },
-        h('summary', {}, h('span', { class: 'swatch', style: `background:${spotColor(cat)}`, 'aria-hidden': 'true' }), h('span', { class: 'genre-name' }, catLabel(cat)), h('span', { class: 'genre-meta' }, `${items.length}곳 · 가장 가까운 ${items[0].min}분`)),
-        h('div', { class: 'stops' }, items.map(spotItem)))) : [h('p', { class: 'empty' }, '조건에 맞는 곳이 없어요.')]));
+      lazyGroup(cat, spotFiltered() || wasOpen.has(cat),
+        [h('span', { class: 'swatch', style: `background:${spotColor(cat)}`, 'aria-hidden': 'true' }), h('span', { class: 'genre-name' }, catLabel(cat)), h('span', { class: 'genre-meta' }, `${items.length}곳 · 가장 가까운 ${items[0].min}분`)],
+        () => items.map(spotItem))) : [h('p', { class: 'empty' }, '조건에 맞는 곳이 없어요.')]));
   }
 
   $('#spot-toggle').addEventListener('click', () => {
@@ -644,45 +773,144 @@
     renderMap(true);
   });
 
-  function drawSpotMarkers() {
-    const { AdvancedMarkerElement, PinElement } = gm.lib;
+  function drawSpotMarkers(items) {
     const far = spotCityNow === '교토' || spotCityNow === '나라' || spotCityNow === '근교·특별';
     const b = far ? new google.maps.LatLngBounds() : new google.maps.LatLngBounds({ lat: HOTEL.lat, lng: HOTEL.lng });
-    const list = [];
     spotList().forEach((s) => {
-      const c = spotColor(s);
-      const pin = new PinElement({ glyphText: String(s.min), background: c, borderColor: cssVar('--color-ink'), glyphColor: spotInk(s) });
-      const m = new AdvancedMarkerElement({ position: { lat: s.lat, lng: s.lng }, title: `${s.name} (${s.min}분)`, content: pin.element });
-      m.addListener('click', () => {
-        highlightFood(s.id);
-        openInfo(m, { title: s.name, sub: `${catLabel(s.cat)} · 숙소에서 약 ${s.min}분`,
-          lines: [s.ja, s.how + (s.approx ? ' (위치 추정)' : ''), s.note, s.flag ? `휴무·운영: ${s.flag}` : null],
-          links: [{ label: '구글 지도', href: spotUrl(s) }],
-          action: { label: '일정에 추가', run: () => addSpot(s) } });
+      items.push({
+        id: s.id, lat: s.lat, lng: s.lng, label: String(s.min), bg: spotColor(s), fg: spotInk(s), r: 14, z: 1,
+        onTap: () => {
+          highlightFood(s.id);
+          openInfo(null, { title: s.name, sub: `${catLabel(s.cat)} · 숙소에서 약 ${s.min}분`,
+            lines: [s.ja, s.how + (s.approx ? ' (위치 추정)' : ''), s.note, s.flag ? `휴무·운영: ${s.flag}` : null],
+            links: [{ label: '구글 지도', href: spotUrl(s) }],
+            action: { label: '일정에 추가', run: () => addSpot(s) } });
+        },
       });
-      list.push(m);
       // 기본은 30분 이내만 화면에 맞추고, 먼 곳은 '지도에 전체 보기'로 확인합니다.
       if (s.min <= 30 || spotAll || spotFiltered()) b.extend({ lat: s.lat, lng: s.lng });
     });
-    clusterMarkers(list, 40);
+    layer.set(items);
     gm.map.fitBounds(b, 56);
   }
 
-  /* many pins collapse into numbered clusters, which split as you zoom in */
-  function clusterMarkers(markers, radius) {
-    const { AdvancedMarkerElement } = gm.lib;
-    if (!window.markerClusterer) { markers.forEach((m) => { m.map = gm.map; gm.markers.push(m); }); return; }
-    gm.cluster = new markerClusterer.MarkerClusterer({
-      map: gm.map,
-      markers,
-      algorithm: new markerClusterer.SuperClusterAlgorithm({ radius, maxZoom: 15 }),
-      renderer: {
-        render: ({ count, position }) => new AdvancedMarkerElement({
-          position, zIndex: 1000 + count,
-          content: h('div', { class: 'cluster', 'aria-label': `${count}곳 묶음` }, String(count)),
-        }),
-      },
-    });
+
+  /* ---------- trip draft (data: trip.js) ---------- */
+  const TRIP = window.TRIP || { days: [], deals: [], assumptions: [] };
+  const SPOT_BY_ID = new Map([...(window.SPOTS || []), ...(window.SPOTS_KN || [])].map((s) => [s.id, s]));
+  const DEAL_BY_ID = new Map((TRIP.deals || []).map((d) => [d.id, d]));
+  let gTab = 0; // 0..n-1 = day, -1 = deals
+  const gDate = (d) => { const [, m, dd] = d.date.split('-'); return `${+m}/${+dd}(${d.dow})`; };
+  const gItems = (d) => d.items.map((it, i) => {
+    const sp = it.spot ? SPOT_BY_ID.get(it.spot) : null;
+    const pos = sp || it.at || null;
+    return { ...it, id: `g${i}`, name: it.name || (sp && sp.name) || '', lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, pin: !it.free && !!pos };
+  });
+  const dealChip = (id) => {
+    const d = DEAL_BY_ID.get(id);
+    return d ? h('a', { class: 'deal-chip', target: '_blank', rel: 'noopener noreferrer', href: d.url }, `와그 ${d.price}${d.cut ? ` · ${d.cut} 할인` : ''}`) : null;
+  };
+
+  function renderGuide() {
+    const days = TRIP.days;
+    $('#g-tabs').replaceChildren(
+      ...days.map((d, i) => h('button', { class: 'tab', type: 'button', 'aria-pressed': String(i === gTab), onclick: () => { gTab = i; renderGuide(); renderMap(true); $('#panel').scrollTop = 0; } }, `${i + 1}일차 ${gDate(d)}`)),
+      h('button', { class: 'tab', type: 'button', 'aria-pressed': String(gTab === -1), onclick: () => { gTab = -1; renderGuide(); renderMap(true); $('#panel').scrollTop = 0; } }, '와그 혜택'),
+    );
+    const body = $('#g-body');
+    if (!days.length) { body.replaceChildren(h('p', { class: 'empty' }, '여행 초안(trip.js)을 불러오지 못했어요.')); return; }
+    const assume = h('details', { class: 'g-assume' }, h('summary', {}, '이 초안의 전제와 주의'), h('ul', {}, TRIP.assumptions.map((t) => h('li', {}, t))));
+    if (gTab === -1) {
+      body.replaceChildren(
+        h('div', { class: 'g-head' }, h('h2', {}, '와그 혜택·가성비 상품'), h('p', { class: 'g-sum' }, `와그(waug.com)에서 일정에 맞는 것만 골랐어요. 가격은 ${TRIP.updated} 화면 기준이라 결제 전에 다시 확인하세요.`)),
+        h('div', {}, TRIP.deals.map((d) => h('div', { class: 'deal' },
+          h('h3', {}, d.name),
+          h('div', { class: 'deal-price' }, h('strong', {}, d.price), d.was ? h('s', {}, d.was) : null, d.cut ? h('span', { class: 'cut' }, `${d.cut} 할인`) : null,
+            h('span', { class: 'stop-addr' }, [d.rating && `★${d.rating} (${d.reviews.toLocaleString()})`, d.day ? `${d.day}일차` : '미리 준비'].filter(Boolean).join(' · '))),
+          h('p', {}, d.why),
+          h('div', { class: 'links' }, h('a', { class: 'stop-link', target: '_blank', rel: 'noopener noreferrer', href: d.url }, '와그에서 보기'))))),
+        TRIP.skipped?.length ? h('div', { class: 'g-tips' }, h('strong', {}, '일부러 뺀 것'), ...TRIP.skipped.map((t) => h('p', {}, t))) : null,
+        assume);
+      return;
+    }
+    const d = days[gTab];
+    const its = gItems(d);
+    let n = 0;
+    body.replaceChildren(
+      h('div', { class: 'g-head' }, h('h2', {}, `${gTab + 1}일차 · ${d.title}`), h('span', { class: 'g-mood' }, d.mood), h('p', { class: 'g-sum' }, d.summary)),
+      h('ol', { class: 'g-line' }, its.map((it) => {
+        const num = it.pin ? ++n : 0;
+        return h('li', { class: 'g-item', 'data-id': it.id },
+          h('span', { class: 'g-time' }, it.t),
+          h('div', { class: 'g-main' },
+            h('div', { class: 'g-name' },
+              num ? h('span', { class: 'plate-no', 'aria-hidden': 'true' }, String(num)) : null,
+              it.pin ? h('button', { class: 'stop-name', type: 'button', title: '지도에서 보기', onclick: () => guideFocus(it) }, it.name) : h('span', { class: 'stop-name', style: 'cursor:default' }, it.name)),
+            it.note ? h('p', { class: 'stop-addr' }, it.note) : null,
+            h('div', { class: 'g-acts' },
+              it.deal ? dealChip(it.deal) : null,
+              it.pin ? h('button', { class: 'btn btn-quiet', type: 'button', onclick: () => addGuideItem(it, d) }, '내 일정에 추가') : null)));
+      })),
+      d.tips?.length ? h('ul', { class: 'g-tips' }, d.tips.map((t) => h('li', {}, t))) : null,
+      d.alt ? h('div', { class: 'g-alt' }, h('h3', {}, d.alt.title), h('p', {}, d.alt.text), h('div', { class: 'g-acts' }, d.alt.deal ? dealChip(d.alt.deal) : null)) : null,
+      h('button', { class: 'btn', type: 'button', onclick: () => importGuideDay(gTab) }, `${gTab + 1}일차 전체를 내 일정에 담기`),
+      assume);
+  }
+
+  function guideFocus(it) {
+    layer.select(it.id);
+    document.querySelectorAll('.g-item').forEach((el) => el.classList.toggle('is-on', el.dataset.id === it.id));
+    if (!gm.ready) return;
+    gm.map.panTo({ lat: it.lat, lng: it.lng });
+    if (gm.map.getZoom() < 15) gm.map.setZoom(15);
+  }
+
+  function drawGuideMarkers(items, fit) {
+    const accent = cssVar('--color-accent');
+    const b = new google.maps.LatLngBounds({ lat: HOTEL.lat, lng: HOTEL.lng });
+    const pts = [];
+    if (gTab >= 0 && TRIP.days[gTab]) {
+      let n = 0;
+      gItems(TRIP.days[gTab]).filter((it) => it.pin).forEach((it) => {
+        n += 1;
+        pts.push({ lat: it.lat, lng: it.lng });
+        b.extend({ lat: it.lat, lng: it.lng });
+        items.push({
+          id: it.id, lat: it.lat, lng: it.lng, label: String(n), bg: accent, fg: cssVar('--color-accent-ink'), r: 14, z: 5, solo: true,
+          onTap: () => {
+            document.querySelectorAll('.g-item').forEach((el) => el.classList.toggle('is-on', el.dataset.id === it.id));
+            $(`.g-item[data-id="${it.id}"]`)?.scrollIntoView({ block: 'nearest' });
+            openInfo(null, { title: `${n}. ${it.name}`, sub: `${it.t} · ${TRIP.days[gTab].title}`, lines: [it.note],
+              links: [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${it.lat},${it.lng}` }],
+              action: { label: '내 일정에 추가', run: () => addGuideItem(it, TRIP.days[gTab]) } });
+          },
+        });
+      });
+    }
+    layer.set(items);
+    if (pts.length > 1) gm.line = new gm.lib.Polyline({ map: gm.map, path: pts, strokeColor: accent, strokeOpacity: 0.7, strokeWeight: 3, clickable: false });
+    if (!fit) return;
+    if (!pts.length) { gm.map.setCenter({ lat: HOTEL.lat, lng: HOTEL.lng }); gm.map.setZoom(13); } else gm.map.fitBounds(b, 56);
+  }
+
+  const planPlace = (it) => ({ id: uid(), name: it.name, address: '', note: it.t, lat: it.lat, lng: it.lng });
+  function addGuideItem(it, d) {
+    day().places.push(planPlace(it));
+    save(); render();
+    toast(`${state.active + 1}일차에 ${it.name} 추가 (${gDate(d)} 초안)`);
+  }
+  /* copy one draft day into the matching day of the user's own plan, creating days and dates as needed */
+  function importGuideDay(i) {
+    const d = TRIP.days[i];
+    const pins = gItems(d).filter((it) => it.pin);
+    while (state.days.length <= i) state.days.push({ date: '', places: [] });
+    const target = state.days[i];
+    if (target.places.length && !confirm(`내 일정 ${i + 1}일차에 이미 ${target.places.length}곳이 있어요.\n초안 ${pins.length}곳을 뒤에 이어 붙일까요?`)) return;
+    target.places.push(...pins.map(planPlace));
+    if (!target.date) target.date = d.date;
+    state.active = i;
+    save(); render();
+    toast(`${i + 1}일차에 ${pins.length}곳을 담았어요. "일정" 탭에서 고칠 수 있어요`);
   }
 
 
@@ -950,9 +1178,13 @@
   render();
   updateHint();
   const view = new URLSearchParams(location.search).get('view');
+  const hasPlan = state.days.some((d) => d.places.length);
   if (view === 'food') setMode('food');
-  if (view === 'spot') setMode('spot');
+  else if (view === 'spot') setMode('spot');
+  else if (view === 'plan' || (hasPlan && view !== 'guide')) setMode('plan');
+  else setMode('guide');
   initMaps();
+  if (window.requestIdleCallback) requestIdleCallback(() => ensureFood(), { timeout: 4000 }); else setTimeout(ensureFood, 2500);
   importFromHash();
   if (DB && validRoom(localStorage.getItem(ROOM_KEY))) connectRoom(localStorage.getItem(ROOM_KEY), false);
 })();
