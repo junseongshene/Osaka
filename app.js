@@ -808,8 +808,66 @@
   });
   const dealChip = (id) => {
     const d = DEAL_BY_ID.get(id);
-    return d ? h('a', { class: 'deal-chip', target: '_blank', rel: 'noopener noreferrer', href: d.url }, `와그 ${d.price}${d.cut ? ` · ${d.cut} 할인` : ''}`) : null;
+    return d ? h('a', { class: 'deal-chip', target: '_blank', rel: 'noopener noreferrer', href: d.url, title: d.name }, `${d.short || d.name.slice(0, 12)} ${d.price}${d.cut ? ` · ${d.cut}↓` : ''}`) : null;
   };
+  const dealChips = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(dealChip).filter(Boolean);
+
+  /* ---- meal suggestions: Tabelog data near the hotel + hand-picked local spots, filtered by the weekday ---- */
+  const EAT_CATS = {
+    '라멘': (r) => r.genres.some((g) => /라멘|쓰케멘|마제소바/.test(g)),
+    '야키니쿠': (r) => r.genre === '야키니쿠·내장구이' && r.genres.includes('야키니쿠'),
+    '이자카야': (r) => r.genre === '이자카야·주점',
+    '해산물·스시': (r) => r.genre === '해산물·스시',
+    '일본 요리·면': (r) => r.genre === '일본 요리·면' && !EAT_CATS['라멘'](r),
+    '오코노미야키': (r) => r.genre === '오코노미야키·철판',
+    '카페·디저트': (r) => r.genre === '카페·디저트',
+  };
+  const yen = (t) => (t || '').replace(/JPY /g, '¥').replace(/ - /g, '~');
+  const closedOn = (text, dow) => {
+    const m = /정기휴일\s*([월화수목금토일·, ]+)요일/.exec(text || '') || /^([월화수목금토일·, ]+)요일/.exec(text || '');
+    return !!m && m[1].includes(dow);
+  };
+  function eatRow(title, rate, lines, links) {
+    return h('div', { class: 'eat-row' },
+      h('div', { class: 'eat-top' }, h('strong', {}, title), rate ? h('span', { class: 'eat-rate' }, rate) : null),
+      ...lines.filter(Boolean).map((t) => h('p', { class: 'stop-addr' }, t)),
+      h('div', { class: 'links' }, links.map((l) => h('a', { class: 'stop-link', target: '_blank', rel: 'noopener noreferrer', href: l.href }, l.label))));
+  }
+  function buildEat(eat, d) {
+    const out = [];
+    const per = eat.per || 3;
+    const walk = eat.walk || 12;
+    for (const cat of eat.cats || []) {
+      const test = EAT_CATS[cat];
+      if (!test) continue;
+      const list = FOOD.filter((r) => r.exact && r.walkLo <= walk && r.reviews >= 100 && test(r) && !closedOn(r.holiday, d.dow))
+        .sort((a, b) => b.rating - a.rating).slice(0, per);
+      if (!list.length) continue;
+      out.push(h('h4', {}, `${cat} · 타베로그 평점순`),
+        ...list.map((r) => eatRow(r.name, r.rating.toFixed(2),
+          [`${r.genres.slice(0, 3).join(' · ')}`, `숙소에서 도보 약 ${r.walkLo}분 · ${r.station} ${r.stationM}m`,
+            `${eat.lunch ? '점심' : '저녁'} ${yen(eat.lunch ? r.lunch : r.dinner) || '가격 정보 없음'}${r.holiday && r.holiday !== '-' ? ` · 휴무 ${r.holiday}` : ''}${r.award ? ' · 백명점' : ''}`],
+          [{ label: '타베로그', href: r.url }, { label: '구글 지도', href: foodGoogleUrl(r) }])));
+    }
+    const picks = (eat.picks || []).map((id) => SPOT_BY_ID.get(id)).filter((s) => s && !closedOn(s.flag, d.dow));
+    if (picks.length) {
+      out.push(h('h4', {}, '현지 인기 가게'),
+        ...picks.map((s) => eatRow(s.name, '', [s.ja, s.note, s.flag ? `운영: ${s.flag}` : null],
+          [{ label: '구글 지도', href: spotUrl(s) }])));
+    }
+    return out.length ? out : [h('p', { class: 'stop-addr' }, '이 날 조건에 맞는 곳이 없어요.')];
+  }
+  function eatBox(eat, d) {
+    const body = h('div', { class: 'eat-body' });
+    const el = h('details', { class: 'g-eat' }, h('summary', {}, eat.title), body);
+    el.addEventListener('toggle', async () => {
+      if (!el.open || body.firstChild) return;
+      body.replaceChildren(h('p', { class: 'stop-addr' }, '불러오는 중…'));
+      if (eat.cats) await ensureFood();
+      body.replaceChildren(...buildEat(eat, d));
+    });
+    return el;
+  }
 
   function renderGuide() {
     const days = TRIP.days;
@@ -840,19 +898,20 @@
       h('div', { class: 'g-head' }, h('h2', {}, `${gTab + 1}일차 · ${d.title}`), h('span', { class: 'g-mood' }, d.mood), h('p', { class: 'g-sum' }, d.summary)),
       h('ol', { class: 'g-line' }, its.map((it) => {
         const num = it.pin ? ++n : 0;
-        return h('li', { class: 'g-item', 'data-id': it.id },
+        return h('li', { class: `g-item${it.move ? ' g-move' : ''}`, 'data-id': it.id },
           h('span', { class: 'g-time' }, it.t),
           h('div', { class: 'g-main' },
             h('div', { class: 'g-name' },
               num ? h('span', { class: 'plate-no', 'aria-hidden': 'true' }, String(num)) : null,
               it.pin ? h('button', { class: 'stop-name', type: 'button', title: '지도에서 보기', onclick: () => guideFocus(it) }, it.name) : h('span', { class: 'stop-name', style: 'cursor:default' }, it.name)),
             it.note ? h('p', { class: 'stop-addr' }, it.note) : null,
+            it.eat ? eatBox(it.eat, d) : null,
             h('div', { class: 'g-acts' },
-              it.deal ? dealChip(it.deal) : null,
+              ...dealChips(it.deal),
               it.pin ? h('button', { class: 'btn btn-quiet', type: 'button', onclick: () => addGuideItem(it, d) }, '내 일정에 추가') : null)));
       })),
       d.tips?.length ? h('ul', { class: 'g-tips' }, d.tips.map((t) => h('li', {}, t))) : null,
-      d.alt ? h('div', { class: 'g-alt' }, h('h3', {}, d.alt.title), h('p', {}, d.alt.text), h('div', { class: 'g-acts' }, d.alt.deal ? dealChip(d.alt.deal) : null)) : null,
+      d.alt ? h('div', { class: 'g-alt' }, h('h3', {}, d.alt.title), h('p', {}, d.alt.text), h('div', { class: 'g-acts' }, ...dealChips(d.alt.deal))) : null,
       h('button', { class: 'btn', type: 'button', onclick: () => importGuideDay(gTab) }, `${gTab + 1}일차 전체를 내 일정에 담기`),
       assume);
   }
