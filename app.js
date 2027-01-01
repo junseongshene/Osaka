@@ -808,7 +808,7 @@
   });
   const dealChip = (id) => {
     const d = DEAL_BY_ID.get(id);
-    return d ? h('a', { class: 'deal-chip', target: '_blank', rel: 'noopener noreferrer', href: d.url, title: d.name }, `${d.short || d.name.slice(0, 12)} ${d.price}${d.cut ? ` · ${d.cut}↓` : ''}`) : null;
+    return d ? h('a', { class: 'deal-chip', target: '_blank', rel: 'noopener noreferrer', href: d.url, title: d.name }, d.booked ? `예약 완료 · ${d.short || d.name.slice(0, 12)}` : `${d.short || d.name.slice(0, 12)} ${d.price}${d.cut ? ` · ${d.cut}↓` : ''}`) : null;
   };
   const dealChips = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(dealChip).filter(Boolean);
 
@@ -835,6 +835,10 @@
   }
   function buildEat(eat, d) {
     const out = [];
+    if (eat.extras?.length) {
+      out.push(...eat.extras.map((x) => eatRow(x.name, '', [x.ja, x.note],
+        x.ja ? [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.ja)}` }] : [])));
+    }
     const per = eat.per || 3;
     const walk = eat.walk || 12;
     for (const cat of eat.cats || []) {
@@ -905,7 +909,7 @@
         h('div', {}, TRIP.deals.map((d) => h('div', { class: 'deal' },
           h('h3', {}, d.name),
           h('div', { class: 'deal-price' }, h('strong', {}, d.price), d.was ? h('s', {}, d.was) : null, d.cut ? h('span', { class: 'cut' }, `${d.cut} 할인`) : null,
-            h('span', { class: 'stop-addr' }, [d.rating && `★${d.rating} (${d.reviews.toLocaleString()})`, d.day ? `${d.day}일차` : '미리 준비'].filter(Boolean).join(' · '))),
+            h('span', { class: 'stop-addr' }, [d.booked && '예약 완료', d.rating && `★${d.rating} (${d.reviews.toLocaleString()})`, d.day ? `${d.day}일차` : '미리 준비'].filter(Boolean).join(' · '))),
           h('p', {}, d.why),
           h('div', { class: 'links' }, h('a', { class: 'stop-link', target: '_blank', rel: 'noopener noreferrer', href: d.url }, '와그에서 보기'))))),
         TRIP.skipped?.length ? h('div', { class: 'g-tips' }, h('strong', {}, '일부러 뺀 것'), ...TRIP.skipped.map((t) => h('p', {}, t))) : null,
@@ -930,6 +934,7 @@
             it.eat ? eatBox(it.eat, d) : null,
             h('div', { class: 'g-acts' },
               ...dealChips(it.deal),
+              ...(it.links || []).map((l) => h('a', { class: 'stop-link', target: '_blank', rel: 'noopener noreferrer', href: l.href }, l.label)),
               it.pin ? h('button', { class: 'btn btn-quiet', type: 'button', onclick: () => addGuideItem(it, d) }, '내 일정에 추가') : null)));
       })),
       d.tips?.length ? h('ul', { class: 'g-tips' }, d.tips.map((t) => h('li', {}, t))) : null,
