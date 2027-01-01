@@ -836,8 +836,8 @@
   function buildEat(eat, d) {
     const out = [];
     if (eat.extras?.length) {
-      out.push(...eat.extras.map((x) => eatRow(x.name, '', [x.ja, x.note],
-        x.ja ? [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.ja)}` }] : [])));
+      out.push(...eat.extras.map((x) => x.head ? h('h4', {}, x.head) : eatRow(x.name, '', [x.ja, x.note],
+        x.ja ? [{ label: '구글 지도', href: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.q || x.ja)}` }] : [])));
     }
     const per = eat.per || 3;
     const walk = eat.walk || 12;
